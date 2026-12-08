@@ -41,9 +41,8 @@ const MARKET_TIMEFRAMES = [
 const OTHER_MARKET_TIMEFRAME = { key: "other", label: "Otros" };
 const TRADE_PAGE_LIMIT = 500;
 const MAX_TRADE_PAGES = 200;
-const CLOSED_POSITION_PAGE_LIMIT = 50;
 const MAX_CLOSED_POSITION_PAGES = 200;
-const CLOSED_POSITION_BATCH_SIZE = 25;
+const CLOSED_POSITION_BATCH_SIZE = 20;
 const MAX_CLOSED_POSITION_BATCH_PAGES = 20;
 const API_RETRY_DELAYS_MS = [400, 1200, 2500];
 let manualTradesCache;
@@ -96,6 +95,8 @@ function addMarketStats(stats, market) {
 }
 
 function getClosedPositionCost(position = {}) {
+  const entryCost = Number(position.entryCostUsdc);
+  if (position.entryCostUsdc != null && Number.isFinite(entryCost)) return entryCost;
   const totalBought = Number(position.totalBought) || 0;
   const avgPrice = Number(position.avgPrice) || 0;
   return totalBought * avgPrice;
@@ -331,14 +332,32 @@ async function fetchManualFromRepo() {
 function getTradesFromPayload(payload) {
   if (Array.isArray(payload)) return payload;
   if (Array.isArray(payload?.trades)) return payload.trades;
-  if (Array.isArray(payload?.data)) return payload.data;
+  if (Array.isArray(payload?.data)) return payload.data.map(trade => ({
+    ...trade,
+    conditionId: trade.conditionId ?? trade.condition_id,
+    transactionHash: trade.transactionHash ?? trade.transaction_hash,
+    asset: trade.asset ?? trade.token_id,
+    proxyWallet: trade.proxyWallet ?? trade.proxy_wallet,
+    eventSlug: trade.eventSlug ?? trade.event_slug,
+    feeRateBps: trade.feeRateBps ?? trade.fee_rate_bps ?? 0,
+  }));
   return null;
 }
 
 function getClosedPositionsFromPayload(payload) {
   if (Array.isArray(payload)) return payload;
   if (Array.isArray(payload?.positions)) return payload.positions;
-  if (Array.isArray(payload?.data)) return payload.data;
+  if (Array.isArray(payload?.data)) return payload.data.map(position => ({
+    ...position,
+    conditionId: position.conditionId ?? position.condition_id,
+    asset: position.asset ?? position.token_id,
+    realizedPnl: position.realizedPnl ?? position.realized_pnl,
+    entryCostUsdc: position.entryCostUsdc ?? position.entry_cost_usdc,
+    totalBought: position.totalBought ?? position.total_size,
+    avgPrice: position.avgPrice ?? position.avg_price,
+    curPrice: position.curPrice ?? position.current_price,
+    timestamp: position.timestamp ?? position.last_event_at,
+  }));
   return null;
 }
 
@@ -408,7 +427,8 @@ async function fetchJsonWithRetry(url, { signal, label }) {
       const res = await fetch(url, { signal });
       if (res.ok) return res.json();
       if (!isTransientHttpStatus(res.status) || attempt === API_RETRY_DELAYS_MS.length) {
-        throw new Error(`${label} HTTP ${res.status}`);
+        const detail = await res.text();
+        throw new Error(`${label} HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
       }
       lastError = new Error(`${label} HTTP ${res.status}`);
     } catch (error) {
@@ -428,20 +448,20 @@ function dedupeClosedPositions(positions) {
   return [...map.values()];
 }
 
-async function fetchPolymarketTrades(wallet, { signal, onPage } = {}) {
+async function fetchPolymarketTrades(wallet, { signal, onPage, start = 1 } = {}) {
   const allTrades = [];
   const seenPages = new Set();
-  let offset = 0;
+  let cursor = "";
 
   for (let page = 1; page <= MAX_TRADE_PAGES; page++) {
     const params = new URLSearchParams({
       user: wallet,
       limit: String(TRADE_PAGE_LIMIT),
-      offset: String(offset),
-      takerOnly: "false",
+      start: String(start),
     });
-    const res = await fetch(`/api/polymarket/trades?${params}`, { signal });
-    if (!res.ok) throw new Error(`Polymarket API HTTP ${res.status} en offset ${offset}`);
+    if (cursor) params.set("cursor", cursor);
+    const res = await fetch(`/api/polymarket/v2/trades?${params}`, { signal });
+    if (!res.ok) throw new Error(`Polymarket Data API v2 HTTP ${res.status}: ${await res.text()}`);
 
     const payload = await res.json();
     const pageTrades = getTradesFromPayload(payload);
@@ -449,55 +469,24 @@ async function fetchPolymarketTrades(wallet, { signal, onPage } = {}) {
 
     const fingerprint = getPageFingerprint(pageTrades);
     if (pageTrades.length > 0 && seenPages.has(fingerprint)) {
-      throw new Error(`Polymarket API devolvio una pagina repetida en offset ${offset}`);
+      throw new Error(`Polymarket API devolvió una página repetida en página ${page}`);
     }
     seenPages.add(fingerprint);
 
     allTrades.push(...pageTrades);
     onPage?.({ page, loaded: allTrades.length });
 
-    if (pageTrades.length < TRADE_PAGE_LIMIT) return allTrades;
-    offset += TRADE_PAGE_LIMIT;
+    cursor = payload?.pagination?.next_cursor || "";
+    if (!cursor) return allTrades;
   }
 
   throw new Error(`Historico incompleto: limite de seguridad alcanzado con ${allTrades.length} trades`);
 }
 
-async function fetchPolymarketTradesForDate(wallet, dateKey, { signal, onPage } = {}) {
-  const allTrades = [];
-  const seenPages = new Set();
-  let offset = 0;
-
-  for (let page = 1; page <= MAX_TRADE_PAGES; page++) {
-    const params = new URLSearchParams({
-      user: wallet,
-      limit: String(TRADE_PAGE_LIMIT),
-      offset: String(offset),
-      takerOnly: "false",
-    });
-    const res = await fetch(`/api/polymarket/trades?${params}`, { signal });
-    if (!res.ok) throw new Error(`Polymarket API HTTP ${res.status} en offset ${offset}`);
-
-    const payload = await res.json();
-    const pageTrades = getTradesFromPayload(payload);
-    if (!pageTrades) throw new Error("Respuesta inesperada de Polymarket API");
-
-    const fingerprint = getPageFingerprint(pageTrades);
-    if (pageTrades.length > 0 && seenPages.has(fingerprint)) {
-      throw new Error(`Polymarket API devolvio una pagina repetida en offset ${offset}`);
-    }
-    seenPages.add(fingerprint);
-
-    const dateTrades = pageTrades.filter(trade => getMarketDateKey(Number(trade.timestamp) || 0) === dateKey);
-    allTrades.push(...dateTrades);
-    onPage?.({ page, loaded: allTrades.length });
-
-    const hasOlderTrades = pageTrades.some(trade => getMarketDateKey(Number(trade.timestamp) || 0) < dateKey);
-    if (pageTrades.length < TRADE_PAGE_LIMIT || hasOlderTrades) return allTrades;
-    offset += TRADE_PAGE_LIMIT;
-  }
-
-  throw new Error(`Historico diario incompleto: limite de seguridad alcanzado con ${allTrades.length} trades`);
+async function fetchPolymarketTradesForDate(wallet, dateKey, options = {}) {
+  const start = Math.floor(new Date(`${dateKey}T00:00:00`).getTime() / 1000);
+  const trades = await fetchPolymarketTrades(wallet, { ...options, start });
+  return trades.filter(trade => getMarketDateKey(Number(trade.timestamp) || 0) === dateKey);
 }
 
 async function fetchClosedPositionsByWallet(wallet, conditionIds, { signal, onBatch } = {}) {
@@ -506,33 +495,35 @@ async function fetchClosedPositionsByWallet(wallet, conditionIds, { signal, onBa
   const closedPositions = [];
   const conditionSet = new Set(conditionIds);
   const seenPages = new Set();
+  let cursor = "";
 
   for (let page = 1; page <= MAX_CLOSED_POSITION_PAGES; page++) {
-    const offset = (page - 1) * CLOSED_POSITION_PAGE_LIMIT;
     const params = new URLSearchParams({
       user: wallet,
-      limit: String(CLOSED_POSITION_PAGE_LIMIT),
-      offset: String(offset),
-      sortBy: "TIMESTAMP",
-      sortDirection: "DESC",
+      status: "CLOSED",
+      limit: "500",
+      sort_by: "TIMESTAMP",
+      sort_direction: "DESC",
     });
-    const payload = await fetchJsonWithRetry(`/api/polymarket/closed-positions?${params}`, {
+    if (cursor) params.set("cursor", cursor);
+    const payload = await fetchJsonWithRetry(`/api/polymarket/v2/positions?${params}`, {
       signal,
-      label: `Polymarket closed-positions en offset ${offset}`,
+      label: `Polymarket Data API v2 posiciones cerradas página ${page}`,
     });
     const pagePositions = getClosedPositionsFromPayload(payload);
     if (!pagePositions) throw new Error("Respuesta inesperada de Polymarket closed-positions");
 
     const fingerprint = getPositionPageFingerprint(pagePositions);
     if (pagePositions.length > 0 && seenPages.has(fingerprint)) {
-      throw new Error(`Polymarket closed-positions devolvio una pagina repetida en offset ${offset}`);
+      throw new Error(`Polymarket closed-positions devolvió una página repetida en página ${page}`);
     }
     seenPages.add(fingerprint);
 
     closedPositions.push(...pagePositions.filter(position => conditionSet.has(normalizeConditionId(position.conditionId))));
     onBatch?.({ page, loaded: closedPositions.length, mode: "wallet" });
 
-    if (pagePositions.length < CLOSED_POSITION_PAGE_LIMIT) return closedPositions;
+    cursor = payload?.pagination?.next_cursor || "";
+    if (!cursor) return closedPositions;
   }
 
   throw new Error(`Historico de posiciones cerradas incompleto: limite de seguridad alcanzado con ${closedPositions.length} posiciones`);
@@ -546,20 +537,21 @@ async function fetchClosedPositionsByMarkets(wallet, conditionIds, { signal, onB
 
   for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
     const batch = batches[batchIndex];
+    let cursor = "";
 
     for (let page = 1; page <= MAX_CLOSED_POSITION_BATCH_PAGES; page++) {
-      const offset = (page - 1) * CLOSED_POSITION_PAGE_LIMIT;
       const params = new URLSearchParams({
         user: wallet,
-        market: batch.join(","),
-        limit: String(CLOSED_POSITION_PAGE_LIMIT),
-        offset: String(offset),
-        sortBy: "TIMESTAMP",
-        sortDirection: "DESC",
+        condition: batch.join(","),
+        status: "CLOSED",
+        limit: "500",
+        sort_by: "TIMESTAMP",
+        sort_direction: "DESC",
       });
-      const payload = await fetchJsonWithRetry(`/api/polymarket/closed-positions?${params}`, {
+      if (cursor) params.set("cursor", cursor);
+      const payload = await fetchJsonWithRetry(`/api/polymarket/v2/positions?${params}`, {
         signal,
-        label: `Polymarket closed-positions fallback lote ${batchIndex + 1}/${batches.length}`,
+        label: `Polymarket Data API v2 posiciones cerradas fallback lote ${batchIndex + 1}/${batches.length}`,
       });
       const pagePositions = getClosedPositionsFromPayload(payload);
       if (!pagePositions) throw new Error("Respuesta inesperada de Polymarket closed-positions fallback");
@@ -567,7 +559,8 @@ async function fetchClosedPositionsByMarkets(wallet, conditionIds, { signal, onB
       closedPositions.push(...pagePositions);
       onBatch?.({ page, loaded: closedPositions.length, mode: "markets", batch: batchIndex + 1, batches: batches.length });
 
-      if (pagePositions.length < CLOSED_POSITION_PAGE_LIMIT) break;
+      cursor = payload?.pagination?.next_cursor || "";
+      if (!cursor) break;
       if (page === MAX_CLOSED_POSITION_BATCH_PAGES) {
         throw new Error("Historico de posiciones cerradas por mercados incompleto: limite de seguridad alcanzado");
       }

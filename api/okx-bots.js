@@ -1,10 +1,20 @@
 import { createHmac } from "node:crypto";
 
-const BASE_URL = "https://www.okx.com";
 const GRID_TYPES = ["grid", "contract_grid"];
 
+function getBaseUrl() {
+  // OKX issues region-specific API keys. EEA accounts must use eea.okx.com;
+  // global remains available for accounts created on the global platform.
+  const region = (process.env.OKX_REGION || "eea").trim().toLowerCase();
+  const domains = { eea: "eea.okx.com", global: "www.okx.com", us: "us.okx.com", tr: "tr.okx.com" };
+  if (!domains[region]) throw new Error("OKX_REGION debe ser eea, global, us o tr.");
+  return `https://${domains[region]}`;
+}
+
 function getCredentials() {
-  const { OKX_API_KEY, OKX_SECRET_KEY, OKX_PASSPHRASE } = process.env;
+  const OKX_API_KEY = process.env.OKX_API_KEY?.trim();
+  const OKX_SECRET_KEY = process.env.OKX_SECRET_KEY?.trim();
+  const OKX_PASSPHRASE = process.env.OKX_PASSPHRASE?.trim();
   if (!OKX_API_KEY || !OKX_SECRET_KEY || !OKX_PASSPHRASE) {
     throw new Error("Faltan OKX_API_KEY, OKX_SECRET_KEY o OKX_PASSPHRASE en el entorno del servidor.");
   }
@@ -25,10 +35,13 @@ async function privateGet(path, query, credentials) {
     accept: "application/json",
   };
   if (process.env.OKX_ENV?.toLowerCase() === "demo") headers["x-simulated-trading"] = "1";
-  const response = await fetch(`${BASE_URL}${requestPath}`, { headers });
+  const response = await fetch(`${getBaseUrl()}${requestPath}`, { headers });
   const payload = await response.json();
   if (!response.ok || payload.code !== "0") {
-    const error = new Error(payload.msg || `OKX respondió HTTP ${response.status}`);
+    const regionHint = payload.code === "50119"
+      ? "Comprueba OKX_REGION: las cuentas del EEE usan eea; las globales, global."
+      : "Verifica que la clave de API siga activa y corresponda al entorno configurado.";
+    const error = new Error(`${payload.msg || `OKX respondió HTTP ${response.status}`}${payload.code ? ` (código ${payload.code})` : ""}. ${regionHint}`);
     error.status = response.status;
     throw error;
   }

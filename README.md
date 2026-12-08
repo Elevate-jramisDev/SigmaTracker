@@ -11,7 +11,7 @@ SigmaTracker es una aplicación web para seguir y analizar operaciones de una wa
 - Selector de tracker entre Polymarket y OKX; Polymarket permite cambiar entre las cuentas TST y PRO.
 - Seguimiento de bots grid spot y de contratos de OKX mediante las credenciales privadas configuradas solo en el servidor.
 - Carga de trades manuales desde `public/manual-trades.json`, filtrados por `proxyWallet`, sin controles manuales visibles en el header.
-- Valoración de mercados cerrados con `realizedPnl` de `closed-positions` para evitar que una posición ganadora sin trade `SELL` aparezca como pérdida.
+- Valoración de mercados cerrados con el P&L realizado de las posiciones `CLOSED` de la Data API v2.
 - Proxy local/Vercel para la Polymarket Data API bajo `/api/polymarket/*`.
 - Endpoint local/Vercel firmado para consultar los bots de OKX sin enviar sus credenciales al navegador.
 
@@ -27,20 +27,20 @@ SigmaTracker es una aplicación web para seguir y analizar operaciones de una wa
 
 ## API utilizada
 
-SigmaTracker consume la Polymarket Data API:
+SigmaTracker consume la Polymarket Data API v2:
 
 ```text
-GET https://data-api.polymarket.com/trades?user={wallet}&limit=500&offset={0,500,1000...}&takerOnly=false
+GET https://data-api.polymarket.com/v2/trades?user={wallet}&limit=500&start=1&cursor={next_cursor}
 ```
 
 En la app se llama mediante:
 
 ```text
-/api/polymarket/trades?user={wallet}&limit=500&offset={0,500,1000...}&takerOnly=false
-/api/polymarket/closed-positions?user={wallet}&limit=50&offset={0,50,100...}
+/api/polymarket/v2/trades?user={wallet}&limit=500&start=1&cursor={next_cursor}
+/api/polymarket/v2/positions?user={wallet}&status=CLOSED&limit=500&cursor={next_cursor}
 ```
 
-La app pagina secuencialmente en bloques de 500 trades hasta que la API devuelve una pagina incompleta, evitando quedarse solo con la ventana mas reciente. Despues pagina `closed-positions` en bloques de 50 posiciones cerradas y usa `realizedPnl` cuando existe una posicion cerrada, de forma que los mercados resueltos sin trade `SELL` no aparezcan como perdidos por el coste de compra. En desarrollo, Vite redirige esa ruta con `server.proxy`. En Vercel, la función serverless de `api/polymarket/[...path].js` actúa como proxy.
+La app sigue `pagination.next_cursor` hasta completar el historial; la vista diaria pide solo trades desde el inicio del día local. Para resultados consulta `/v2/positions` con `status=CLOSED` y usa su P&L realizado. En desarrollo, Vite y en Vercel, la función serverless de `api/polymarket/[...path].js` actúan como proxy.
 
 ## Trades manuales
 
@@ -66,7 +66,7 @@ npm run dev
 
 Abre [http://localhost:5173](http://localhost:5173).
 
-La integración de OKX lee `OKX_API_KEY`, `OKX_SECRET_KEY`, `OKX_PASSPHRASE` y `OKX_ENV` desde `.env.local`. Usa `OKX_ENV=demo` para una cuenta demo; cualquier otro valor usa producción. En Vercel, configura esas variables en el entorno del servidor.
+La integración de OKX lee `OKX_API_KEY`, `OKX_SECRET_KEY`, `OKX_PASSPHRASE`, `OKX_ENV` y opcionalmente `OKX_REGION` desde `.env.local` o el entorno del servidor. Usa `OKX_ENV=demo` para una cuenta demo; cualquier otro valor usa producción. `OKX_REGION` admite `eea` (predeterminado), `global`, `us` o `tr`, y debe coincidir con la región donde se creó la clave. En Vercel, vuelve a desplegar después de cambiar variables de entorno.
 
 ## Scripts
 

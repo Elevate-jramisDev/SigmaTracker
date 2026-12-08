@@ -4,7 +4,7 @@ import okxBotsHandler from './api/okx-bots.js'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  for (const name of ['OKX_API_KEY', 'OKX_SECRET_KEY', 'OKX_PASSPHRASE', 'OKX_ENV']) {
+  for (const name of ['OKX_API_KEY', 'OKX_SECRET_KEY', 'OKX_PASSPHRASE', 'OKX_ENV', 'OKX_REGION']) {
     if (env[name] && !process.env[name]) process.env[name] = env[name]
   }
   return {

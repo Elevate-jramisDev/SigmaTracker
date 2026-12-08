@@ -605,10 +605,58 @@ function filterTradesByDate(trades, dateKey) {
   return trades.filter(trade => getMarketDateKey(Number(trade.timestamp) || 0) === dateKey);
 }
 
+function formatOkxAmount(value, decimals = 8) {
+  return Number(value || 0).toLocaleString("es-ES", { maximumFractionDigits: decimals });
+}
+
+function summarizeOkxPnl(openPositions, closedPositions) {
+  const currencies = new Map();
+  const add = (position, amountField, ratioField, kind) => {
+    const amount = Number(position[amountField]);
+    if (!Number.isFinite(amount)) return;
+    const currency = position.ccy || position.settleCcy || "—";
+    if (!currencies.has(currency)) currencies.set(currency, { currency, realized: 0, unrealized: 0, basis: 0 });
+    const summary = currencies.get(currency);
+    summary[kind] += amount;
+    const ratio = Number(position[ratioField]);
+    if (Number.isFinite(ratio) && ratio !== 0) summary.basis += Math.abs(amount / ratio);
+  };
+  dedupeOkxClosedPositions(closedPositions).forEach(position => add(position, "realizedPnl", "pnlRatio", "realized"));
+  openPositions.forEach(position => add(position, "upl", "uplRatio", "unrealized"));
+  return [...currencies.values()].map(summary => ({
+    ...summary,
+    total: summary.realized + summary.unrealized,
+    percentage: summary.basis > 0 ? ((summary.realized + summary.unrealized) / summary.basis) * 100 : null,
+  }));
+}
+
+function dedupeOkxClosedPositions(positions) {
+  const latest = new Map();
+  for (const position of positions) {
+    const key = `${position.posId || position.instId}:${position.cTime || position.uTime}`;
+    const previous = latest.get(key);
+    if (!previous || Number(position.uTime) > Number(previous.uTime)) latest.set(key, position);
+  }
+  return [...latest.values()].sort((a, b) => Number(b.uTime) - Number(a.uTime));
+}
+
+function okxOrderStateLabel(state) {
+  return ({ filled: "Completada", canceled: "Cancelada", mmp_canceled: "Cancelada", live: "Activa", partially_filled: "Parcial" })[state] || state || "—";
+}
+
 
 export default function App() {
   const [selectedExchange, setSelectedExchange] = useState("polymarket");
   const [okxBots, setOkxBots] = useState([]);
+  const [okxOrders, setOkxOrders] = useState([]);
+  const [okxPendingOrders, setOkxPendingOrders] = useState([]);
+  const [okxOpenPositions, setOkxOpenPositions] = useState([]);
+  const [okxClosedPositions, setOkxClosedPositions] = useState([]);
+  const [okxCursor, setOkxCursor] = useState({ orders: {}, closedPositions: null });
+  const [okxHasMoreOrders, setOkxHasMoreOrders] = useState(false);
+  const [okxHasMoreClosedPositions, setOkxHasMoreClosedPositions] = useState(false);
+  const [okxMoreLoading, setOkxMoreLoading] = useState(false);
+  const [okxView, setOkxView] = useState("orders");
   const [okxLoading, setOkxLoading] = useState(false);
   const [okxError, setOkxError] = useState(null);
   const [selectedWalletKey, setSelectedWalletKey] = useState(DEFAULT_WALLET_OPTION.key);
@@ -749,13 +797,48 @@ export default function App() {
       const response = await fetch("/api/okx-bots");
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || `OKX API HTTP ${response.status}`);
+      setOkxOrders(payload.orders || []);
+      setOkxPendingOrders(payload.pendingOrders || []);
+      setOkxOpenPositions(payload.openPositions || []);
+      setOkxClosedPositions(dedupeOkxClosedPositions(payload.closedPositions || []));
       setOkxBots(Array.isArray(payload.bots) ? payload.bots : []);
+      setOkxCursor(payload.cursor || { orders: {}, closedPositions: "done" });
+      setOkxHasMoreOrders(Boolean(payload.hasMoreOrders));
+      setOkxHasMoreClosedPositions(Boolean(payload.hasMoreClosedPositions));
     } catch (e) {
       setOkxError(e.message);
     } finally {
       setOkxLoading(false);
     }
   }, []);
+
+  const loadMoreOkxHistory = useCallback(async () => {
+    setOkxMoreLoading(true);
+    setOkxError(null);
+    try {
+      const params = new URLSearchParams({ cursor: JSON.stringify(okxCursor) });
+      const response = await fetch(`/api/okx-bots?${params}`);
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `OKX API HTTP ${response.status}`);
+      setOkxOrders(current => {
+        const byId = new Map(current.map(order => [order.ordId, order]));
+        (payload.orders || []).forEach(order => byId.set(order.ordId, order));
+        return [...byId.values()].sort((a, b) => Number(b.cTime) - Number(a.cTime));
+      });
+      setOkxClosedPositions(current => {
+        const byId = new Map(dedupeOkxClosedPositions(current).map(position => [`${position.posId}:${position.cTime}`, position]));
+        (payload.closedPositions || []).forEach(position => byId.set(`${position.posId}:${position.cTime}`, position));
+        return dedupeOkxClosedPositions([...byId.values()]);
+      });
+      setOkxCursor(payload.cursor || okxCursor);
+      setOkxHasMoreOrders(Boolean(payload.hasMoreOrders));
+      setOkxHasMoreClosedPositions(Boolean(payload.hasMoreClosedPositions));
+    } catch (e) {
+      setOkxError(e.message);
+    } finally {
+      setOkxMoreLoading(false);
+    }
+  }, [okxCursor]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -778,6 +861,10 @@ export default function App() {
   }
 
   const markets  = useMemo(() => groupByMarket(allTrades, closedPositions), [allTrades, closedPositions]);
+  const okxPnlSummary = useMemo(
+    () => summarizeOkxPnl(okxOpenPositions, okxClosedPositions),
+    [okxOpenPositions, okxClosedPositions],
+  );
   const filtered = useMemo(() => markets.filter(m => {
     if (filter === "win"  && m.pnl <= 0) return false;
     if (filter === "loss" && m.pnl >= 0) return false;
@@ -885,39 +972,146 @@ export default function App() {
         </div>}
       </header>
 
-      {selectedExchange === "okx" && okxLoading && <div className="state">Cargando bots de OKX…</div>}
+      {selectedExchange === "okx" && okxLoading && <div className="state">Cargando órdenes y posiciones de OKX…</div>}
       {selectedExchange === "okx" && okxError && <div className="state error">{okxError}</div>}
       {selectedExchange === "okx" && !okxLoading && !okxError && (
         <main className="main">
-          <h2 style={{ marginBottom: 16 }}>Bots de trading OKX</h2>
-          {okxBots.length === 0 ? <div className="state">No se encontraron bots de grid en esta cuenta.</div> : (
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
+            <div>
+              <h2>Actividad de trading OKX</h2>
+              <div style={{ color: "#64748b", fontSize: 12, marginTop: 5 }}>Historial disponible por API: últimos 3 meses · P&L en moneda de liquidación</div>
+            </div>
+            <button className="pill" onClick={() => void loadOkxBots()}>Actualizar</button>
+          </div>
+
+          <div className="cards">
+            {okxPnlSummary.length === 0 ? (
+              <div className="card"><span className="card-label">P&L OKX</span><strong className="card-val">Sin posiciones con P&L</strong></div>
+            ) : okxPnlSummary.map(summary => (
+              <div className="card" key={summary.currency}>
+                <span className="card-label">P&L total · {summary.currency}</span>
+                <strong className="card-val" style={{ color: summary.total >= 0 ? "#4ade80" : "#f87171" }}>
+                  {summary.total > 0 ? "+" : ""}{formatOkxAmount(summary.total)} {summary.currency}
+                </strong>
+                <span style={{ color: summary.percentage == null ? "#64748b" : summary.percentage >= 0 ? "#4ade80" : "#f87171", fontSize: 13, fontWeight: 700 }}>
+                  {summary.percentage == null ? "—" : `${summary.percentage > 0 ? "+" : ""}${formatOkxAmount(summary.percentage, 2)}%`}
+                </span>
+                <span style={{ color: "#64748b", fontSize: 11, marginTop: 4 }}>
+                  Cerrado: {formatOkxAmount(summary.realized)} · Abierto: {formatOkxAmount(summary.unrealized)}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="pills" role="tablist" aria-label="Datos de OKX">
+            {[
+              ["orders", `Historial de órdenes (${okxOrders.length})`],
+              ["open", `Posiciones abiertas (${okxOpenPositions.length})`],
+              ["closed", `Posiciones cerradas (${okxClosedPositions.length})`],
+              ["bots", `Bots grid (${okxBots.length})`],
+            ].map(([view, label]) => (
+              <button key={view} className={`pill ${okxView === view ? "pill-active" : ""}`} onClick={() => setOkxView(view)} role="tab" aria-selected={okxView === view}>{label}</button>
+            ))}
+          </div>
+
+          {okxView === "orders" && (okxOrders.length === 0 ? <div className="state">No hay órdenes ejecutadas en el historial disponible.</div> : (
             <div className="market-list">
-              {okxBots.map(bot => (
-                <article className="market-row" key={`${bot.algoOrdType}:${bot.algoId}`}>
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+              {okxOrders.map(order => (
+                <article className="market-row" key={`${order.instType}:${order.ordId}`}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                     <div>
-                      <strong>{bot.instId}</strong>
-                      <div style={{ color: "#64748b", fontSize: 12, marginTop: 5 }}>
-                        {bot.algoOrdType === "contract_grid" ? "Grid de contratos" : "Grid spot"} · {bot.state}
+                      <strong>{order.instId}</strong>
+                      <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 5 }}>
+                        {order.side === "buy" ? "Compra" : "Venta"} · {order.ordType} · {okxOrderStateLabel(order.state)} · {order.posSide && order.posSide !== "net" ? order.posSide : ""}
                       </div>
                     </div>
-                    <div style={{ textAlign: "right" }}>
-                      <strong style={{ color: Number(bot.totalPnl) >= 0 ? "#4ade80" : "#f87171" }}>
-                        {Number(bot.totalPnl || 0).toFixed(2)} {bot.tradeQuoteCcy || "USDT"}
-                      </strong>
-                      <div style={{ color: "#64748b", fontSize: 12, marginTop: 5 }}>
-                        {Number(bot.tradeNum || bot.arbitrageNum || 0)} operaciones · {new Date(Number(bot.cTime)).toLocaleString()}
-                      </div>
+                    <div style={{ textAlign: "right", color: "#64748b", fontSize: 12 }}>
+                      {new Date(Number(order.cTime)).toLocaleString("es-ES")}
+                      {order.lever ? <div>{order.lever}×</div> : null}
                     </div>
                   </div>
-                  <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 10 }}>
-                    Rango: {bot.minPx || "—"} – {bot.maxPx || "—"} · Inversión: {bot.investment || bot.quoteSz || bot.sz || "—"}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10, marginTop: 14, fontSize: 12 }}>
+                    <div><span style={{ color: "#64748b" }}>Cantidad</span><div>{order.sz || "—"}</div></div>
+                    <div><span style={{ color: "#64748b" }}>Completada</span><div>{order.accFillSz || "0"}</div></div>
+                    <div><span style={{ color: "#64748b" }}>Precio ejecución</span><div>{order.avgPx && Number(order.avgPx) ? order.avgPx : order.px || "—"}</div></div>
+                    <div><span style={{ color: "#64748b" }}>Comisión</span><div>{order.fee || "—"} {order.feeCcy || ""}</div></div>
                   </div>
                 </article>
               ))}
             </div>
+          ))}
+
+          {okxView === "open" && (
+            <>
+              {okxOpenPositions.length === 0 ? <div className="state">No hay posiciones abiertas.</div> : (
+                <div className="market-list">
+                  {okxOpenPositions.map(position => {
+                    const quantity = Number(position.pos);
+                    const direction = position.posSide === "net" ? (quantity < 0 ? "short" : "long") : position.posSide;
+                    return <article className="market-row" key={`${position.instId}:${position.posId}:${position.posSide}`}>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                        <div><strong>{position.instId}</strong><div style={{ color: "#94a3b8", fontSize: 12, marginTop: 5 }}>{direction.toUpperCase()} · {position.mgnMode} · {position.lever || "—"}×</div></div>
+                        <strong style={{ color: Number(position.upl) >= 0 ? "#4ade80" : "#f87171" }}>{formatOkxAmount(position.upl)} {position.ccy}</strong>
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10, marginTop: 14, fontSize: 12 }}>
+                        <div><span style={{ color: "#64748b" }}>Tamaño</span><div>{position.pos}</div></div>
+                        <div><span style={{ color: "#64748b" }}>Entrada media</span><div>{position.avgPx || "—"}</div></div>
+                        <div><span style={{ color: "#64748b" }}>Precio mark</span><div>{position.markPx || "—"}</div></div>
+                        <div><span style={{ color: "#64748b" }}>P&L %</span><div>{Number.isFinite(Number(position.uplRatio)) ? `${formatOkxAmount(Number(position.uplRatio) * 100, 2)}%` : "—"}</div></div>
+                      </div>
+                    </article>;
+                  })}
+                </div>
+              )}
+              <h3 style={{ margin: "20px 0 10px", fontSize: 14 }}>Órdenes pendientes</h3>
+              {okxPendingOrders.length === 0 ? <div className="state" style={{ padding: 20 }}>No hay órdenes pendientes.</div> : (
+                <div className="market-list">{okxPendingOrders.map(order => (
+                  <article className="market-row" key={`${order.instType}:${order.ordId}`}>
+                    <strong>{order.instId} · {order.side === "buy" ? "Compra" : "Venta"}</strong>
+                    <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 6 }}>Cantidad {order.sz} · Ejecutada {order.accFillSz || "0"} · Precio {order.px || "Mercado"} · {okxOrderStateLabel(order.state)}</div>
+                  </article>
+                ))}</div>
+              )}
+            </>
           )}
-          <button className="pill" style={{ marginTop: 16 }} onClick={() => void loadOkxBots()}>Actualizar</button>
+
+          {okxView === "closed" && (okxClosedPositions.length === 0 ? <div className="state">No hay posiciones cerradas en los últimos 3 meses.</div> : (
+            <div className="market-list">
+              {okxClosedPositions.map((position, index) => (
+                <article className="market-row" key={`${position.posId}:${position.cTime}:${index}`}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                    <div><strong>{position.instId}</strong><div style={{ color: "#94a3b8", fontSize: 12, marginTop: 5 }}>{(position.direction || position.posSide || "").toUpperCase()} · {position.mgnMode} · {position.lever || "—"}×</div></div>
+                    <strong style={{ color: Number(position.realizedPnl) >= 0 ? "#4ade80" : "#f87171" }}>{formatOkxAmount(position.realizedPnl)} {position.ccy}</strong>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10, marginTop: 14, fontSize: 12 }}>
+                    <div><span style={{ color: "#64748b" }}>Tamaño cerrado</span><div>{position.closeTotalPos || "—"}</div></div>
+                    <div><span style={{ color: "#64748b" }}>Precio entrada</span><div>{position.openAvgPx || "—"}</div></div>
+                    <div><span style={{ color: "#64748b" }}>Precio salida</span><div>{position.closeAvgPx || "—"}</div></div>
+                    <div><span style={{ color: "#64748b" }}>Rentabilidad</span><div>{formatOkxAmount(Number(position.pnlRatio || 0) * 100, 2)}%</div></div>
+                    <div><span style={{ color: "#64748b" }}>Fecha cierre</span><div>{new Date(Number(position.uTime)).toLocaleString("es-ES")}</div></div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          ))}
+
+          {okxView === "bots" && (okxBots.length === 0 ? <div className="state">No se encontraron bots grid en esta cuenta.</div> : (
+            <div className="market-list">{okxBots.map(bot => (
+              <article className="market-row" key={`${bot.algoOrdType}:${bot.algoId}`}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+                  <div><strong>{bot.instId}</strong><div style={{ color: "#64748b", fontSize: 12, marginTop: 5 }}>{bot.algoOrdType === "contract_grid" ? "Grid de contratos" : "Grid spot"} · {bot.state}</div></div>
+                  <div style={{ textAlign: "right" }}><strong style={{ color: Number(bot.totalPnl) >= 0 ? "#4ade80" : "#f87171" }}>{formatOkxAmount(bot.totalPnl, 4)} {bot.tradeQuoteCcy || "USDT"}</strong><div style={{ color: "#64748b", fontSize: 12, marginTop: 5 }}>{Number(bot.tradeNum || bot.arbitrageNum || 0)} operaciones · {new Date(Number(bot.cTime)).toLocaleString("es-ES")}</div></div>
+                </div>
+                <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 10 }}>Rango: {bot.minPx || "—"} – {bot.maxPx || "—"} · Inversión: {bot.investment || bot.quoteSz || bot.sz || "—"}</div>
+              </article>
+            ))}</div>
+          ))}
+
+          {(okxHasMoreOrders || okxHasMoreClosedPositions) && (
+            <button className="pill" style={{ marginTop: 16 }} disabled={okxMoreLoading} onClick={() => void loadMoreOkxHistory()}>
+              {okxMoreLoading ? "Cargando…" : "Cargar más historial y actualizar resumen"}
+            </button>
+          )}
         </main>
       )}
 

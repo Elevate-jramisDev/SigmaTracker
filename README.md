@@ -9,7 +9,8 @@ SigmaTracker es una aplicación web para seguir y analizar operaciones de una wa
 - Resumen colapsable de P&L por token detectado en el título del mercado.
 - Filtros por resultado, token, rango de fechas y ventanas relativas de 1h a 30d.
 - Selector de tracker entre Polymarket y OKX; Polymarket permite cambiar entre las cuentas TST y PRO.
-- Seguimiento de bots grid spot y de contratos de OKX mediante las credenciales privadas configuradas solo en el servidor.
+- Tracker OKX con historial de órdenes, órdenes pendientes, posiciones abiertas y cerradas, además de bots grid spot/contratos.
+- Resumen de P&L realizado y no realizado por moneda de liquidación, con rentabilidad porcentual.
 - Carga de trades manuales desde `public/manual-trades.json`, filtrados por `proxyWallet`, sin controles manuales visibles en el header.
 - Valoración de mercados cerrados con el P&L realizado de las posiciones `CLOSED` de la Data API v2.
 - Proxy local/Vercel para la Polymarket Data API bajo `/api/polymarket/*`.
@@ -67,6 +68,8 @@ npm run dev
 Abre [http://localhost:5173](http://localhost:5173).
 
 La integración de OKX lee `OKX_API_KEY`, `OKX_SECRET_KEY`, `OKX_PASSPHRASE`, `OKX_ENV` y opcionalmente `OKX_REGION` desde `.env.local` o el entorno del servidor. Usa `OKX_ENV=demo` para una cuenta demo; cualquier otro valor usa producción. `OKX_REGION` admite `eea` (predeterminado), `global`, `us` o `tr`, y debe coincidir con la región donde se creó la clave. En Vercel, vuelve a desplegar después de cambiar variables de entorno.
+
+El tracker de OKX consulta el historial de órdenes, las órdenes pendientes, las posiciones actuales y el historial de posiciones. La API de OKX conserva estos históricos hasta tres meses; el botón de paginación recorre ese periodo. El P&L se muestra separado por moneda de liquidación para no sumar importes de monedas distintas.
 
 ## Scripts
 

@@ -1,20 +1,18 @@
-﻿export default async function handler(req, res) {
-  const url = `https://data-api.polymarket.com${req.url.replace(/^\/api\/polymarket/, '')}`;
+export default async function handler(req, res) {
+  const path = req.url.replace(/^\/api\/polymarket/, '');
+  const url = new URL(path, 'https://data-api.polymarket.com');
+
   try {
     const response = await fetch(url, {
       method: req.method,
-      headers: {
-        ...req.headers,
-        host: undefined // Elimina el header host para evitar problemas
-      },
-      body: req.method === 'GET' ? undefined : req.body
+      headers: { accept: 'application/json' },
+      body: req.method === 'GET' || req.method === 'HEAD' ? undefined : req.body,
     });
-    const contentType = response.headers.get('content-type');
+    const contentType = response.headers.get('content-type') || 'application/json';
     res.setHeader('content-type', contentType);
     const data = await response.arrayBuffer();
-    res.status(response.status).send(Buffer.from(data));
-  } catch (err) {
-    res.status(500).json({ error: 'Proxy error', details: err.message });
+    return res.status(response.status).send(Buffer.from(data));
+  } catch (error) {
+    return res.status(500).json({ error: 'Polymarket proxy error', details: error.message });
   }
 }
-

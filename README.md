@@ -87,7 +87,10 @@ SigmaTracker/
 │   ├── manual-trades.js
 │   ├── polymarket.js
 │   └── polymarket/
-│       └── [...path].js
+│       ├── [...path].js
+│       └── v2/
+│           ├── positions.js
+│           └── trades.js
 ├── public/
 │   ├── favicon.svg
 │   ├── icons.svg

@@ -614,6 +614,10 @@ function filterTradesByDate(trades, dateKey) {
 
 
 export default function App() {
+  const [selectedExchange, setSelectedExchange] = useState("polymarket");
+  const [okxBots, setOkxBots] = useState([]);
+  const [okxLoading, setOkxLoading] = useState(false);
+  const [okxError, setOkxError] = useState(null);
   const [selectedWalletKey, setSelectedWalletKey] = useState(DEFAULT_WALLET_OPTION.key);
   const [trades,   setTrades]   = useState([]);
   const [closedPositions, setClosedPositions] = useState([]);
@@ -745,6 +749,21 @@ export default function App() {
     }
   }, []);
 
+  const loadOkxBots = useCallback(async () => {
+    setOkxLoading(true);
+    setOkxError(null);
+    try {
+      const response = await fetch("/api/okx-bots");
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || `OKX API HTTP ${response.status}`);
+      setOkxBots(Array.isArray(payload.bots) ? payload.bots : []);
+    } catch (e) {
+      setOkxError(e.message);
+    } finally {
+      setOkxLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       void load(DEFAULT_WALLET, { initial: true, scope: "today" });
@@ -823,7 +842,19 @@ export default function App() {
             <span className="header-label">Trade Tracker</span>
           </div>
         </div>
-        <div className="search-row">
+        <div className="search-row" style={{ marginBottom: 8 }}>
+          <label htmlFor="exchange-select" style={{ color: "#94a3b8", fontSize: 12 }}>Tracker</label>
+          <select id="exchange-select" className="wallet-select" value={selectedExchange}
+            onChange={e => {
+              const exchange = e.target.value;
+              setSelectedExchange(exchange);
+              if (exchange === "okx") void loadOkxBots();
+            }}>
+            <option value="polymarket">Polymarket</option>
+            <option value="okx">OKX</option>
+          </select>
+        </div>
+        {selectedExchange === "polymarket" && <div className="search-row">
           <select
             className="wallet-select"
             value={selectedWalletKey}
@@ -858,13 +889,49 @@ export default function App() {
           >
             {dataScope === "history" ? "Historico cargado" : "Generar historico"}
           </button>
-        </div>
+        </div>}
       </header>
 
-      {loading && <div className="state">{loadStatus || "⟳ Cargando trades…"}</div>}
-      {error   && <div className="state error">⚠ {error}</div>}
+      {selectedExchange === "okx" && okxLoading && <div className="state">Cargando bots de OKX…</div>}
+      {selectedExchange === "okx" && okxError && <div className="state error">{okxError}</div>}
+      {selectedExchange === "okx" && !okxLoading && !okxError && (
+        <main className="main">
+          <h2 style={{ marginBottom: 16 }}>Bots de trading OKX</h2>
+          {okxBots.length === 0 ? <div className="state">No se encontraron bots de grid en esta cuenta.</div> : (
+            <div className="market-list">
+              {okxBots.map(bot => (
+                <article className="market-row" key={`${bot.algoOrdType}:${bot.algoId}`}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+                    <div>
+                      <strong>{bot.instId}</strong>
+                      <div style={{ color: "#64748b", fontSize: 12, marginTop: 5 }}>
+                        {bot.algoOrdType === "contract_grid" ? "Grid de contratos" : "Grid spot"} · {bot.state}
+                      </div>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <strong style={{ color: Number(bot.totalPnl) >= 0 ? "#4ade80" : "#f87171" }}>
+                        {Number(bot.totalPnl || 0).toFixed(2)} {bot.tradeQuoteCcy || "USDT"}
+                      </strong>
+                      <div style={{ color: "#64748b", fontSize: 12, marginTop: 5 }}>
+                        {Number(bot.tradeNum || bot.arbitrageNum || 0)} operaciones · {new Date(Number(bot.cTime)).toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 10 }}>
+                    Rango: {bot.minPx || "—"} – {bot.maxPx || "—"} · Inversión: {bot.investment || bot.quoteSz || bot.sz || "—"}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+          <button className="pill" style={{ marginTop: 16 }} onClick={() => void loadOkxBots()}>Actualizar</button>
+        </main>
+      )}
 
-      {!loading && !error && allTrades.length > 0 && (
+      {selectedExchange === "polymarket" && loading && <div className="state">{loadStatus || "⟳ Cargando trades…"}</div>}
+      {selectedExchange === "polymarket" && error && <div className="state error">⚠ {error}</div>}
+
+      {selectedExchange === "polymarket" && !loading && !error && allTrades.length > 0 && (
         <main className="main">
 
           {/* ── Summary cards ── */}
@@ -1384,7 +1451,7 @@ export default function App() {
         </main>
       )}
 
-      {!loading && !error && allTrades.length === 0 && (
+      {selectedExchange === "polymarket" && !loading && !error && allTrades.length === 0 && (
         <div className="state">
           {dataScope === "today" ? "No hay trades de hoy para esta wallet" : "No hay trades para esta wallet"}
         </div>

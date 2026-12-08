@@ -8,10 +8,12 @@ SigmaTracker es una aplicación web para seguir y analizar operaciones de una wa
 - Agrupación de trades por mercado con detalle expandible y log individual de operaciones.
 - Resumen colapsable de P&L por token detectado en el título del mercado.
 - Filtros por resultado, token, rango de fechas y ventanas relativas de 1h a 30d.
-- Selector de wallet con las cuentas TST y PRO; cambiar la wallet dispara la recarga automática.
+- Selector de tracker entre Polymarket y OKX; Polymarket permite cambiar entre las cuentas TST y PRO.
+- Seguimiento de bots grid spot y de contratos de OKX mediante las credenciales privadas configuradas solo en el servidor.
 - Carga de trades manuales desde `public/manual-trades.json`, filtrados por `proxyWallet`, sin controles manuales visibles en el header.
 - Valoración de mercados cerrados con `realizedPnl` de `closed-positions` para evitar que una posición ganadora sin trade `SELL` aparezca como pérdida.
 - Proxy local/Vercel para la Polymarket Data API bajo `/api/polymarket/*`.
+- Endpoint local/Vercel firmado para consultar los bots de OKX sin enviar sus credenciales al navegador.
 
 ## Optimización actual
 
@@ -63,6 +65,8 @@ npm run dev
 ```
 
 Abre [http://localhost:5173](http://localhost:5173).
+
+La integración de OKX lee `OKX_API_KEY`, `OKX_SECRET_KEY`, `OKX_PASSPHRASE` y `OKX_ENV` desde `.env.local`. Usa `OKX_ENV=demo` para una cuenta demo; cualquier otro valor usa producción. En Vercel, configura esas variables en el entorno del servidor.
 
 ## Scripts
 

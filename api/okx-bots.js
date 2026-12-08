@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 const GRID_TYPES = ["grid", "contract_grid"];
 const INSTRUMENT_TYPES = ["SPOT", "MARGIN", "SWAP", "FUTURES", "OPTION", "EVENTS"];
 const OKX_PAGE_LIMIT = 100;
+let eurRatesCache = { expiresAt: 0, value: null };
 
 function getBaseUrl() {
   // OKX issues region-specific API keys. EEA accounts must use eea.okx.com;
@@ -51,6 +52,60 @@ async function privateGet(path, query, credentials) {
   return payload.data || [];
 }
 
+async function getOkxEurRates() {
+  if (eurRatesCache.value && Date.now() < eurRatesCache.expiresAt) return eurRatesCache.value;
+
+  const [ecbResult, tickerResult] = await Promise.allSettled([
+    fetch("https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml").then(response => {
+      if (!response.ok) throw new Error(`ECB HTTP ${response.status}`);
+      return response.text();
+    }),
+    fetch(`${getBaseUrl()}/api/v5/market/tickers?instType=SPOT`).then(async response => {
+      const payload = await response.json();
+      if (!response.ok || payload.code !== "0") throw new Error(payload.msg || `OKX HTTP ${response.status}`);
+      return payload.data || [];
+    }),
+  ]);
+
+  const eurRates = { EUR: 1 };
+  let date = null;
+  if (ecbResult.status === "fulfilled") {
+    const xml = ecbResult.value;
+    date = xml.match(/<Cube time="([^"]+)"/)?.[1] || null;
+    for (const [, currency, rate] of xml.matchAll(/<Cube currency="([A-Z]+)" rate="([0-9.]+)"\s*\/>/g)) {
+      const unitsPerEuro = Number(rate);
+      if (unitsPerEuro > 0) eurRates[currency] = 1 / unitsPerEuro;
+    }
+  }
+
+  if (tickerResult.status === "fulfilled") {
+    const tickers = tickerResult.value;
+    // Prefer a directly traded EUR pair when one exists (for example USDT-EUR or BTC-EUR).
+    for (const ticker of tickers) {
+      const [base, quote] = ticker.instId.split("-");
+      const last = Number(ticker.last);
+      if (!last || !base || !quote) continue;
+      if (quote === "EUR") eurRates[base] = last;
+      else if (base === "EUR") eurRates[quote] = 1 / last;
+    }
+    // Stablecoins track USD closely; use their direct EUR market when listed,
+    // otherwise fall back to the ECB USD reference rate.
+    if (!eurRates.USDT && eurRates.USD) eurRates.USDT = eurRates.USD;
+    if (!eurRates.USDC && eurRates.USD) eurRates.USDC = eurRates.USD;
+    // Cross other spot pairs through the EUR value already known for their quote currency.
+    for (const ticker of tickers) {
+      const [base, quote] = ticker.instId.split("-");
+      const last = Number(ticker.last);
+      if (!last || !base || !quote || eurRates[base]) continue;
+      if (eurRates[quote]) eurRates[base] = last * eurRates[quote];
+    }
+  }
+
+  const value = { rates: eurRates, date, source: "ECB + OKX" };
+  eurRatesCache = { value, expiresAt: Date.now() + 5 * 60 * 1000 };
+  return value;
+}
+
 export async function getOkxBots() {
   const credentials = getCredentials();
   const results = await Promise.all(GRID_TYPES.flatMap(algoOrdType => [
@@ -84,13 +139,14 @@ export async function getOkxTrackerData(cursor = {}) {
 
   const closedQuery = { limit: String(OKX_PAGE_LIMIT) };
   if (cursor.closedPositions && cursor.closedPositions !== "done") closedQuery.after = cursor.closedPositions;
-  const [pendingOrders, openPositions, closedPositions, bots] = await Promise.all([
+  const [pendingOrders, openPositions, closedPositions, bots, eurRates] = await Promise.all([
     isHistoryPage ? Promise.resolve([]) : Promise.all(INSTRUMENT_TYPES.map(instType =>
       privateGet("/api/v5/trade/orders-pending", { instType, limit: String(OKX_PAGE_LIMIT) }, credentials),
     )).then(pages => pages.flat()),
     isHistoryPage ? Promise.resolve([]) : privateGet("/api/v5/account/positions", {}, credentials),
     cursor.closedPositions === "done" ? Promise.resolve([]) : privateGet("/api/v5/account/positions-history", closedQuery, credentials),
     isHistoryPage ? Promise.resolve([]) : getOkxBots(),
+    isHistoryPage ? Promise.resolve(null) : getOkxEurRates(),
   ]);
 
   const orders = orderPages.flatMap(({ data }) => data);
@@ -108,6 +164,7 @@ export async function getOkxTrackerData(cursor = {}) {
     openPositions: openPositions.filter(position => Number(position.pos) !== 0),
     closedPositions,
     bots,
+    eurRates,
     cursor: {
       orders: nextOrderCursors,
       closedPositions: nextClosedCursor,

@@ -626,6 +626,23 @@ function formatEurEquivalent(amount, currency, eurRates) {
   return `≈ ${formatOkxAmount(value * rate, 2)} €`;
 }
 
+function OkxPriceBadge({ label, price, currency, eurRates, delta, favorable }) {
+  if (!Number.isFinite(Number(price)) || Number(price) <= 0) return null;
+  const isExit = label.toLowerCase().includes("salida");
+  const isMark = label.toLowerCase().includes("mark");
+  const color = isExit ? "#c4b5fd" : isMark ? "#7dd3fc" : "#4ade80";
+  const background = isExit ? "#4c1d9544" : isMark ? "#0c4a6e44" : "#14532d44";
+  const border = isExit ? "#7c3aed66" : isMark ? "#0ea5e966" : "#22c55e66";
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", borderRadius: 5, border: `1px solid ${border}`, background, padding: "4px 8px", fontSize: 11, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+      <span style={{ color, textTransform: "uppercase", fontSize: 9, letterSpacing: ".04em" }}>{label}</span>
+      <span style={{ color: "#e2e8f0" }}>{formatOkxAmount(price, 6)} {currency}</span>
+      {delta != null && <span style={{ color: favorable ? "#4ade80" : "#f87171" }}>{Number(delta) > 0 ? "+" : ""}{formatOkxAmount(delta, 6)} {currency}</span>}
+      <span style={{ color: "#cbd5e1", fontSize: 10, fontWeight: 500 }}>{formatEurEquivalent(price, currency, eurRates) || "€ n/d"}</span>
+    </span>
+  );
+}
+
 function summarizeOkxPnl(openPositions, closedPositions) {
   const currencies = new Map();
   const add = (position, amountField, ratioField, kind) => {
@@ -659,6 +676,27 @@ function dedupeOkxClosedPositions(positions) {
 
 function okxOrderStateLabel(state) {
   return ({ filled: "Completada", canceled: "Cancelada", mmp_canceled: "Cancelada", live: "Activa", partially_filled: "Parcial" })[state] || state || "—";
+}
+
+function getOkxOrderRole(order) {
+  const side = String(order.side || "").toLowerCase();
+  const positionSide = String(order.posSide || "").toLowerCase();
+  if (order.reduceOnly === true || order.reduceOnly === "true") return "Salida";
+  if (positionSide === "long") return side === "sell" ? "Salida" : "Entrada";
+  if (positionSide === "short") return side === "buy" ? "Salida" : "Entrada";
+  return null;
+}
+
+function getOkxPositionDirection(position) {
+  const explicit = String(position.direction || position.posSide || "").toLowerCase();
+  if (explicit === "long" || explicit === "short") return explicit;
+  return Number(position.pos) < 0 ? "short" : "long";
+}
+
+function getOkxPriceMove(entry, current, direction) {
+  const delta = Number(current) - Number(entry);
+  if (!Number.isFinite(delta)) return { delta: null, favorable: null };
+  return { delta, favorable: direction === "short" ? delta < 0 : delta > 0 };
 }
 
 
@@ -1039,14 +1077,18 @@ export default function App() {
 
           {okxView === "orders" && (okxOrders.length === 0 ? <div className="state">No hay órdenes ejecutadas en el historial disponible.</div> : (
             <div className="market-list">
-              {okxOrders.map(order => (
-                <article className="market-row" key={`${order.instType}:${order.ordId}`}>
+              {okxOrders.map(order => {
+                const role = getOkxOrderRole(order);
+                const executionPrice = Number(order.avgPx) > 0 ? order.avgPx : order.px;
+                const quoteCurrency = getOkxQuoteCurrency(order.instId);
+                return <article className="market-row" key={`${order.instType}:${order.ordId}`}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                     <div>
                       <strong>{order.instId}</strong>
                       <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 5 }}>
                         {order.side === "buy" ? "Compra" : "Venta"} · {order.ordType} · {okxOrderStateLabel(order.state)} · {order.posSide && order.posSide !== "net" ? order.posSide : ""}
                       </div>
+                      {role && <span style={{ display: "inline-block", marginTop: 6, borderRadius: 4, padding: "2px 7px", background: role === "Entrada" ? "#14532d44" : "#4c1d9544", border: `1px solid ${role === "Entrada" ? "#22c55e66" : "#7c3aed66"}`, color: role === "Entrada" ? "#4ade80" : "#c4b5fd", fontSize: 10, fontWeight: 700 }}>{role === "Entrada" ? "↑ " : "↓ "}{role.toUpperCase()}</span>}
                     </div>
                     <div style={{ textAlign: "right", color: "#64748b", fontSize: 12 }}>
                       {new Date(Number(order.cTime)).toLocaleString("es-ES")}
@@ -1056,15 +1098,11 @@ export default function App() {
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10, marginTop: 14, fontSize: 12 }}>
                     <div><span style={{ color: "#64748b" }}>Cantidad</span><div>{formatOkxAmount(order.sz)}</div></div>
                     <div><span style={{ color: "#64748b" }}>Completada</span><div>{formatOkxAmount(order.accFillSz || 0)}</div></div>
-                    <div>
-                      <span style={{ color: "#64748b" }}>Precio ejecución · {getOkxQuoteCurrency(order.instId)}</span>
-                      <div>{formatOkxAmount(Number(order.avgPx) > 0 ? order.avgPx : order.px, 6)}</div>
-                      <div style={{ color: "#cbd5e1", fontSize: 11 }}>{formatEurEquivalent(Number(order.avgPx) > 0 ? order.avgPx : order.px, getOkxQuoteCurrency(order.instId), okxEurRates) || "Conversión a € no disponible"} / unidad</div>
-                    </div>
+                    <div><span style={{ color: "#64748b", display: "block", marginBottom: 5 }}>Precio de ejecución</span><OkxPriceBadge label={role || "Ejecución"} price={executionPrice} currency={quoteCurrency} eurRates={okxEurRates} /></div>
                     <div><span style={{ color: "#64748b" }}>Comisión</span><div>{formatOkxAmount(order.fee)} {order.feeCcy || ""}</div>{formatEurEquivalent(order.fee, order.feeCcy, okxEurRates) && <div style={{ color: "#cbd5e1", fontSize: 11 }}>{formatEurEquivalent(order.fee, order.feeCcy, okxEurRates)}</div>}</div>
                   </div>
-                </article>
-              ))}
+                </article>;
+              })}
             </div>
           ))}
 
@@ -1073,20 +1111,23 @@ export default function App() {
               {okxOpenPositions.length === 0 ? <div className="state">No hay posiciones abiertas.</div> : (
                 <div className="market-list">
                   {okxOpenPositions.map(position => {
-                    const quantity = Number(position.pos);
-                    const direction = position.posSide === "net" ? (quantity < 0 ? "short" : "long") : position.posSide;
+                    const direction = getOkxPositionDirection(position);
+                    const priceMove = getOkxPriceMove(position.avgPx, position.markPx, direction);
+                    const quoteCurrency = getOkxQuoteCurrency(position.instId);
                     return <article className="market-row" key={`${position.instId}:${position.posId}:${position.posSide}`}>
                       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-                        <div><strong>{position.instId}</strong><div style={{ color: "#94a3b8", fontSize: 12, marginTop: 5 }}>{direction.toUpperCase()} · {position.mgnMode} · {position.lever || "—"}×</div></div>
+                        <div><strong>{position.instId}</strong><div style={{ color: "#94a3b8", fontSize: 12, marginTop: 5 }}>{position.mgnMode} · {position.lever || "—"}×</div></div>
                         <div style={{ textAlign: "right" }}>
                           <strong style={{ color: Number(position.upl) >= 0 ? "#4ade80" : "#f87171" }}>{formatOkxAmount(position.upl)} {position.ccy}</strong>
                           <div style={{ color: "#cbd5e1", fontSize: 11 }}>{formatEurEquivalent(position.upl, position.ccy, okxEurRates) || "Conversión a € no disponible"}</div>
                         </div>
                       </div>
+                      <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 10 }}>
+                        <OkxPriceBadge label={`Entrada ${direction === "short" ? "↓" : "↑"} ${direction.toUpperCase()}`} price={position.avgPx} currency={quoteCurrency} eurRates={okxEurRates} />
+                        <OkxPriceBadge label="Mark" price={position.markPx} currency={quoteCurrency} eurRates={okxEurRates} delta={priceMove.delta} favorable={priceMove.favorable} />
+                      </div>
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10, marginTop: 14, fontSize: 12 }}>
                         <div><span style={{ color: "#64748b" }}>Tamaño</span><div>{formatOkxAmount(position.pos)}</div></div>
-                        <div><span style={{ color: "#64748b" }}>Entrada media · {getOkxQuoteCurrency(position.instId)}</span><div>{formatOkxAmount(position.avgPx, 6)}</div><div style={{ color: "#cbd5e1", fontSize: 11 }}>{formatEurEquivalent(position.avgPx, getOkxQuoteCurrency(position.instId), okxEurRates) || "—"}</div></div>
-                        <div><span style={{ color: "#64748b" }}>Precio mark · {getOkxQuoteCurrency(position.instId)}</span><div>{formatOkxAmount(position.markPx, 6)}</div><div style={{ color: "#cbd5e1", fontSize: 11 }}>{formatEurEquivalent(position.markPx, getOkxQuoteCurrency(position.instId), okxEurRates) || "—"}</div></div>
                         <div><span style={{ color: "#64748b" }}>P&L %</span><div>{Number.isFinite(Number(position.uplRatio)) ? `${formatOkxAmount(Number(position.uplRatio) * 100, 2)}%` : "—"}</div></div>
                       </div>
                     </article>;
@@ -1108,21 +1149,26 @@ export default function App() {
 
           {okxView === "closed" && (okxClosedPositions.length === 0 ? <div className="state">No hay posiciones cerradas en los últimos 3 meses.</div> : (
             <div className="market-list">
-              {okxClosedPositions.map((position, index) => (
-                <article className="market-row" key={`${position.posId}:${position.cTime}:${index}`}>
+              {okxClosedPositions.map((position, index) => {
+                const direction = getOkxPositionDirection(position);
+                const priceMove = getOkxPriceMove(position.openAvgPx, position.closeAvgPx, direction);
+                const quoteCurrency = getOkxQuoteCurrency(position.instId);
+                return <article className="market-row" key={`${position.posId}:${position.cTime}:${index}`}>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-                    <div><strong>{position.instId}</strong><div style={{ color: "#94a3b8", fontSize: 12, marginTop: 5 }}>{(position.direction || position.posSide || "").toUpperCase()} · {position.mgnMode} · {position.lever || "—"}×</div></div>
+                    <div><strong>{position.instId}</strong><div style={{ color: "#94a3b8", fontSize: 12, marginTop: 5 }}>{position.mgnMode} · {position.lever || "—"}×</div></div>
                     <div style={{ textAlign: "right" }}><strong style={{ color: Number(position.realizedPnl) >= 0 ? "#4ade80" : "#f87171" }}>{formatOkxAmount(position.realizedPnl)} {position.ccy}</strong><div style={{ color: "#cbd5e1", fontSize: 11 }}>{formatEurEquivalent(position.realizedPnl, position.ccy, okxEurRates) || "Conversión a € no disponible"}</div></div>
+                  </div>
+                  <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 10 }}>
+                    <OkxPriceBadge label={`Entrada ${direction === "short" ? "↓" : "↑"} ${direction.toUpperCase()}`} price={position.openAvgPx} currency={quoteCurrency} eurRates={okxEurRates} />
+                    <OkxPriceBadge label="Salida ↓" price={position.closeAvgPx} currency={quoteCurrency} eurRates={okxEurRates} delta={priceMove.delta} favorable={priceMove.favorable} />
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10, marginTop: 14, fontSize: 12 }}>
                     <div><span style={{ color: "#64748b" }}>Tamaño cerrado</span><div>{formatOkxAmount(position.closeTotalPos)}</div></div>
-                    <div><span style={{ color: "#64748b" }}>Precio entrada · {getOkxQuoteCurrency(position.instId)}</span><div>{formatOkxAmount(position.openAvgPx, 6)}</div><div style={{ color: "#cbd5e1", fontSize: 11 }}>{formatEurEquivalent(position.openAvgPx, getOkxQuoteCurrency(position.instId), okxEurRates) || "—"}</div></div>
-                    <div><span style={{ color: "#64748b" }}>Precio salida · {getOkxQuoteCurrency(position.instId)}</span><div>{formatOkxAmount(position.closeAvgPx, 6)}</div><div style={{ color: "#cbd5e1", fontSize: 11 }}>{formatEurEquivalent(position.closeAvgPx, getOkxQuoteCurrency(position.instId), okxEurRates) || "—"}</div></div>
                     <div><span style={{ color: "#64748b" }}>Rentabilidad</span><div>{formatOkxAmount(Number(position.pnlRatio || 0) * 100, 2)}%</div></div>
                     <div><span style={{ color: "#64748b" }}>Fecha cierre</span><div>{new Date(Number(position.uTime)).toLocaleString("es-ES")}</div></div>
                   </div>
-                </article>
-              ))}
+                </article>;
+              })}
             </div>
           ))}
 
